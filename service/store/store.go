@@ -18,6 +18,10 @@ type Store interface {
 	Set(key, value string) error
 	Get(key string) (string, error)
 	Delete(key string) error
+	// Check reads every entry in the store and returns how many there are.
+	// It returns an error if any entry cannot be read, which means the
+	// store is corrupt or incomplete.
+	Check() (int, error)
 	Close() error
 }
 

@@ -81,11 +81,10 @@ func New(cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("failed to prepare store: %w", err)
 	}
 
-	s.store, err = store.New(cfg.Store.DataSource)
+	s.store, err = openStore(cfg.Store.DataSource, s.log)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create store: %w", dataSourceError(cfg.Store.DataSource, err))
+		return nil, fmt.Errorf("failed to open store: %w", err)
 	}
-	s.log.Info("service: initiated data store", mlog.String("DataSource", cfg.Store.DataSource))
 
 	s.sessionCache, err = auth.NewSessionCache(cfg.API.Security.SessionCache)
 	if err != nil {

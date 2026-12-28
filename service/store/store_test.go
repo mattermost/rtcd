@@ -170,3 +170,25 @@ func TestDelete(t *testing.T) {
 		require.Empty(t, val)
 	})
 }
+
+func TestCheck(t *testing.T) {
+	t.Run("empty", func(t *testing.T) {
+		s, err := New(t.TempDir())
+		require.NoError(t, err)
+		defer s.Close()
+		n, err := s.Check()
+		require.NoError(t, err)
+		require.Zero(t, n)
+	})
+
+	t.Run("entries", func(t *testing.T) {
+		s, err := New(t.TempDir())
+		require.NoError(t, err)
+		defer s.Close()
+		require.NoError(t, s.Set("a", "1"))
+		require.NoError(t, s.Set("b", "2"))
+		n, err := s.Check()
+		require.NoError(t, err)
+		require.Equal(t, 2, n)
+	})
+}

@@ -182,3 +182,101 @@ func makeStore(t *testing.T, dir string, key, value string) string {
 	require.NoError(t, s.Close())
 	return dir
 }
+
+func TestOpenStore(t *testing.T) {
+	log := mlog.CreateConsoleTestLogger(t)
+
+	t.Run("new store", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "db")
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		st, err := openStore(dir, log)
+		require.NoError(t, err)
+		require.NoError(t, st.Close())
+	})
+
+	t.Run("healthy store", func(t *testing.T) {
+		dir := makeStore(t, filepath.Join(t.TempDir(), "db"), "clientA", "secretA")
+		st, err := openStore(dir, log)
+		require.NoError(t, err)
+		defer st.Close()
+		val, err := st.Get("clientA")
+		require.NoError(t, err)
+		require.Equal(t, "secretA", val)
+	})
+
+	t.Run("existing store with no entries", func(t *testing.T) {
+		dir := makeStore(t, filepath.Join(t.TempDir(), "db"), "clientA", "secretA")
+		require.NoError(t, os.Truncate(filepath.Join(dir, "index"), 0))
+		st, err := openStore(dir, log)
+		require.NoError(t, err)
+		defer st.Close()
+		n, err := st.Check()
+		require.NoError(t, err)
+		require.Zero(t, n)
+	})
+
+	corruptCases := []struct {
+		name    string
+		corrupt func(t *testing.T, dir string)
+	}{
+		{
+			// The store cannot be opened.
+			name: "empty config file",
+			corrupt: func(t *testing.T, dir string) {
+				require.NoError(t, os.Truncate(filepath.Join(dir, "config.json"), 0))
+			},
+		},
+		{
+			name: "empty meta file",
+			corrupt: func(t *testing.T, dir string) {
+				require.NoError(t, os.Truncate(filepath.Join(dir, "meta.json"), 0))
+			},
+		},
+		{
+			name: "garbage index",
+			corrupt: func(t *testing.T, dir string) {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "index"), []byte("garbage"), 0600))
+			},
+		},
+		{
+			// The store opens but its entries cannot be read.
+			name: "empty data file",
+			corrupt: func(t *testing.T, dir string) {
+				require.NoError(t, os.Truncate(filepath.Join(dir, "000000000.data"), 0))
+			},
+		},
+		{
+			name: "missing data file",
+			corrupt: func(t *testing.T, dir string) {
+				require.NoError(t, os.Remove(filepath.Join(dir, "000000000.data")))
+			},
+		},
+	}
+
+	for _, tc := range corruptCases {
+		t.Run("corrupt store: "+tc.name, func(t *testing.T) {
+			dir := makeStore(t, filepath.Join(t.TempDir(), "db"), "clientA", "secretA")
+			tc.corrupt(t, dir)
+			st, err := openStore(dir, log)
+			require.Error(t, err)
+			require.Nil(t, st)
+			require.Contains(t, err.Error(), "is corrupt or incomplete")
+			require.Contains(t, err.Error(), "mv "+dir+" "+dir+".bak")
+			require.Contains(t, err.Error(), "allow_self_registration")
+		})
+	}
+
+	t.Run("unreadable existing store reports permissions, not corruption", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("permission checks do not apply")
+		}
+		dir := makeStore(t, filepath.Join(t.TempDir(), "db"), "clientA", "secretA")
+		require.NoError(t, os.Chmod(filepath.Join(dir, "config.json"), 0000))
+		defer func() { _ = os.Chmod(filepath.Join(dir, "config.json"), 0600) }()
+		_, err := openStore(dir, log)
+		require.Error(t, err)
+		require.ErrorIs(t, err, os.ErrPermission)
+		require.NotContains(t, err.Error(), "corrupt")
+		require.Contains(t, err.Error(), "sudo chown")
+	})
+}

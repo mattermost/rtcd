@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mattermost/rtcd/service/store"
 
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 )
@@ -78,6 +81,49 @@ func doPrepareDataSource(dataSource, defaultDataSource, legacyDataSource string,
 		mlog.String("from", legacyDataSource), mlog.String("to", dataSource))
 
 	return nil
+}
+
+// openStore opens the store at dataSource and verifies that every entry can
+// be read. A store that exists but cannot be opened or read is reported as
+// corrupt, separately from permission problems, with the steps to recover.
+func openStore(dataSource string, log mlog.LoggerIFace) (store.Store, error) {
+	hadStore, err := dirHasStore(dataSource)
+	if err != nil {
+		return nil, dataSourceError(dataSource, err)
+	}
+
+	st, err := store.New(dataSource)
+	if err != nil {
+		if !hadStore || errors.Is(err, fs.ErrPermission) {
+			return nil, dataSourceError(dataSource, err)
+		}
+		return nil, corruptStoreError(dataSource, err)
+	}
+
+	n, err := st.Check()
+	if err != nil {
+		if cerr := st.Close(); cerr != nil {
+			log.Warn("service: failed to close data store", mlog.Err(cerr))
+		}
+		return nil, corruptStoreError(dataSource, err)
+	}
+
+	switch {
+	case !hadStore:
+		log.Info("service: created new data store, clients will need to register", mlog.String("DataSource", dataSource))
+	case n == 0:
+		log.Warn("service: data store contains no registered clients. If clients were registered before, the store was reset or lost and they need to register again: this is automatic if api.security.allow_self_registration is enabled, otherwise register them through the admin API",
+			mlog.String("DataSource", dataSource))
+	default:
+		log.Info("service: opened data store", mlog.String("DataSource", dataSource), mlog.Int("clients", n))
+	}
+
+	return st, nil
+}
+
+func corruptStoreError(dataSource string, err error) error {
+	return fmt.Errorf("data store at %s is corrupt or incomplete: %w. Its files may have been partially deleted, for example by temporary directory cleanup. To recover, stop rtcd, move the directory aside (mv %s %s.bak) and start rtcd again to create an empty store. Clients then need to register again: this is automatic if api.security.allow_self_registration is enabled, otherwise register them through the admin API",
+		dataSource, err, dataSource, dataSource)
 }
 
 func dataSourceError(dataSource string, err error) error {
