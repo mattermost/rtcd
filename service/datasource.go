@@ -74,7 +74,27 @@ func doPrepareDataSource(dataSource, defaultDataSource, legacyDataSource string,
 		return nil
 	}
 
-	if err := copyStore(legacyDataSource, dataSource); err != nil {
+	// Open the legacy store before copying it. This takes its lock, so a
+	// store still in use by another process (e.g. an older rtcd instance) is
+	// neither copied mid-write nor renamed from under it.
+	legacyStore, err := store.New(legacyDataSource)
+	if errors.Is(err, store.ErrLocked) {
+		return fmt.Errorf("cannot migrate legacy data store at %s to %s: %w. Another process, most likely an older rtcd instance, is still using it. Stop that process and start rtcd again. Nothing was copied or modified",
+			legacyDataSource, dataSource, err)
+	} else if err != nil {
+		// A legacy store that can't be opened is still copied: opening the
+		// copy then reports it as corrupt, with the steps to recover.
+		log.Warn("service: failed to open legacy data store before migrating it", mlog.String("path", legacyDataSource), mlog.Err(err))
+		legacyStore = nil
+	}
+
+	err = copyStore(legacyDataSource, dataSource)
+	if legacyStore != nil {
+		if cerr := legacyStore.Close(); cerr != nil {
+			log.Warn("service: failed to close legacy data store", mlog.Err(cerr))
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("failed to migrate legacy data store from %s to %s: %w. Copy its contents manually, or set store.data_source (RTCD_STORE_DATASOURCE) to %s", legacyDataSource, dataSource, err, legacyDataSource)
 	}
 

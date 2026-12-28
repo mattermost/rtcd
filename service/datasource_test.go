@@ -66,6 +66,30 @@ func TestPrepareDataSource(t *testing.T) {
 		require.True(t, hasStore)
 	})
 
+	t.Run("legacy store in use by another process is not migrated", func(t *testing.T) {
+		legacy := makeStore(t, filepath.Join(t.TempDir(), "legacy"), "clientA", "secretA")
+		held, err := store.New(legacy)
+		require.NoError(t, err)
+		defer held.Close()
+
+		dir := filepath.Join(t.TempDir(), "rtcd")
+		err = doPrepareDataSource(dir, dir, legacy, log)
+		require.Error(t, err)
+		require.ErrorIs(t, err, store.ErrLocked)
+		require.Contains(t, err.Error(), "older rtcd instance")
+		require.Contains(t, err.Error(), "Nothing was copied or modified")
+
+		// Nothing was copied and the legacy store was not renamed.
+		hasStore, err := dirHasStore(dir)
+		require.NoError(t, err)
+		require.False(t, hasStore)
+		val, err := held.Get("clientA")
+		require.NoError(t, err)
+		require.Equal(t, "secretA", val)
+		_, err = os.Stat(legacy)
+		require.NoError(t, err)
+	})
+
 	t.Run("corrupt migrated store can be recovered by moving it aside", func(t *testing.T) {
 		legacy := makeStore(t, filepath.Join(t.TempDir(), "legacy"), "clientA", "secretA")
 		require.NoError(t, os.Truncate(filepath.Join(legacy, "config.json"), 0))
