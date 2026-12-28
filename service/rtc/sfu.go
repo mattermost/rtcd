@@ -597,6 +597,10 @@ func (s *Server) InitSession(cfg SessionConfig, closeCb func() error) error {
 
 			trackIdx := getTrackIndex(trackMimeType, rid)
 
+			// Whether the sender already has a camera track installed in another codec
+			// (webapp clients with AV1 support publish the camera in both VP8 and AV1).
+			var hasOtherCameraCodec bool
+
 			call.mut.Lock()
 
 			us.mut.Lock()
@@ -612,7 +616,7 @@ func (s *Server) InitSession(cfg SessionConfig, closeCb func() error) error {
 					call.mut.Unlock()
 					return
 				}
-				us.videoTrackMimeType = trackMimeType
+				hasOtherCameraCodec = us.hasOtherVideoTrackCodec(trackMimeType)
 				us.outVideoTracks[trackIdx] = outTracks
 				us.remoteVideoTracks[trackIdx] = remoteTrack
 				us.videoRateMonitors[trackIdx] = rm
@@ -642,7 +646,7 @@ func (s *Server) InitSession(cfg SessionConfig, closeCb func() error) error {
 					return
 				}
 
-				if skip, reason := shouldSkipTrack(isScreen, trackMimeType, us.supportsAV1(), ss.supportsAV1()); skip {
+				if skip, reason := shouldSkipTrack(isScreen, trackMimeType, us.supportsAV1(), ss.supportsAV1(), hasOtherCameraCodec); skip {
 					s.log.Debug("skipping track: "+reason,
 						mlog.String("sessionID", ss.cfg.SessionID),
 					)
@@ -836,16 +840,15 @@ func (s *Server) handleTracks(call *call, us *session) {
 		}
 		outScreenTracks := ss.outScreenTracks[getTrackIndex(screenTrackMimeType, SimulcastLevelDefault)]
 		outScreenAudioTrack := ss.outScreenAudioTrack
-		// Camera video may be stored under a different codec than screen (e.g. VP8 even when both
-		// support AV1), so use the mime type captured when the track was received rather than reusing
-		// screenTrackMimeType.
-		videoTrackMimeType := ss.videoTrackMimeType
-		outVideoTracks := ss.outVideoTracks[getTrackIndex(videoTrackMimeType, SimulcastLevelDefault)]
+		// Camera track selection is based on the tracks the sender actually published, since
+		// a sender may publish the camera in VP8 only even when both sides support AV1.
+		videoTrackIdx := ss.videoTrackIndexFor(us.supportsAV1())
+		outVideoTracks := ss.outVideoTracks[videoTrackIdx]
 
 		remoteVoiceTrack := ss.remoteVoiceTrack
 		remoteScreenTrack := ss.remoteScreenTracks[getTrackIndex(screenTrackMimeType, SimulcastLevelDefault)]
 		remoteScreenAudioTrack := ss.remoteScreenAudioTrack
-		remoteVideoTrack := ss.remoteVideoTracks[getTrackIndex(videoTrackMimeType, SimulcastLevelDefault)]
+		remoteVideoTrack := ss.remoteVideoTracks[videoTrackIdx]
 
 		ss.mut.RUnlock()
 
@@ -962,14 +965,25 @@ func (s *Server) handleTracks(call *call, us *session) {
 
 // shouldSkipTrack reports whether a received track should not be forwarded to a receiver,
 // along with a short reason for logging.
-// The VP8/AV1 duplication only applies to screen tracks: a camera is sent with a single codec,
-// so a VP8 camera must still be forwarded to AV1-capable receivers.
-func shouldSkipTrack(isScreen bool, mimeType string, senderAV1, receiverAV1 bool) (bool, string) {
+//
+// Screen: an AV1-capable sender always publishes both VP8 and AV1, so the VP8 track is skipped
+// for AV1-capable receivers.
+//
+// Camera: a sender may publish both VP8 and AV1 (webapp with AV1 support) or VP8 only, even when
+// it advertises AV1 support (MM-70762), so the sender's AV1 flag can't be relied on. Instead
+// hasOtherCameraCodec reports whether the sender already had a camera track installed in the
+// other codec when this one arrived. AV1-capable receivers were already forwarded that earlier
+// track, so this one is skipped to avoid sending them the camera twice. Receivers without AV1
+// support only ever get the VP8 camera.
+func shouldSkipTrack(isScreen bool, mimeType string, senderAV1, receiverAV1, hasOtherCameraCodec bool) (bool, string) {
+	if mimeType == webrtc.MimeTypeAV1 && !receiverAV1 {
+		return true, "AV1 track for receiver without AV1 support"
+	}
 	if isScreen && mimeType == ScreenTrackMimeTypeDefault && senderAV1 && receiverAV1 {
 		return true, "VP8 screen track superseded by AV1"
 	}
-	if mimeType == webrtc.MimeTypeAV1 && !receiverAV1 {
-		return true, "AV1 track for receiver without AV1 support"
+	if !isScreen && receiverAV1 && hasOtherCameraCodec {
+		return true, "camera track already forwarded in another codec"
 	}
 	return false, ""
 }
