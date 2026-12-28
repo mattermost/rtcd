@@ -20,7 +20,9 @@ func newBitcaskStore(path string) (*bitcaskStore, error) {
 	db, err := bitcask.Open(path,
 		bitcask.WithDirFileModeBeforeUmask(0700),
 		bitcask.WithFileFileModeBeforeUmask(0600))
-	if err != nil {
+	if errors.Is(err, bitcask.ErrDatabaseLocked) {
+		return nil, ErrLocked
+	} else if err != nil {
 		return nil, err
 	}
 

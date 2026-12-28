@@ -11,6 +11,8 @@ var (
 	ErrNotFound = errors.New("error: not found")
 	ErrEmptyKey = errors.New("error: empty key")
 	ErrConflict = errors.New("error: conflict")
+	// ErrLocked is returned by New when another process has the store open.
+	ErrLocked = errors.New("error: store is locked by another process")
 )
 
 type Store interface {

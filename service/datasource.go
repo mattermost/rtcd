@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mattermost/rtcd/service/store"
 
@@ -77,8 +78,17 @@ func doPrepareDataSource(dataSource, defaultDataSource, legacyDataSource string,
 		return fmt.Errorf("failed to migrate legacy data store from %s to %s: %w. Copy its contents manually, or set store.data_source (RTCD_STORE_DATASOURCE) to %s", legacyDataSource, dataSource, err, legacyDataSource)
 	}
 
-	log.Warn("service: migrated data store from legacy temporary location; the old copy is no longer used and can be removed",
-		mlog.String("from", legacyDataSource), mlog.String("to", dataSource))
+	// Rename the legacy store so that it is not imported again, for example
+	// after an operator moves a corrupt migrated copy aside to recover.
+	migrated := legacyDataSource + ".migrated-" + time.Now().UTC().Format("20060102T150405")
+	if err := os.Rename(legacyDataSource, migrated); err != nil {
+		log.Warn("service: migrated data store from legacy temporary location, but failed to rename the old copy. Remove it manually: it is imported again if the data store directory is ever emptied",
+			mlog.String("from", legacyDataSource), mlog.String("to", dataSource), mlog.Err(err))
+		return nil
+	}
+
+	log.Warn("service: migrated data store from legacy temporary location; the old copy was renamed and can be removed once rtcd works",
+		mlog.String("from", legacyDataSource), mlog.String("to", dataSource), mlog.String("oldCopy", migrated))
 
 	return nil
 }
@@ -93,7 +103,9 @@ func openStore(dataSource string, log mlog.LoggerIFace) (store.Store, error) {
 	}
 
 	st, err := store.New(dataSource)
-	if err != nil {
+	if errors.Is(err, store.ErrLocked) {
+		return nil, lockedStoreError(dataSource, err)
+	} else if err != nil {
 		if !hadStore || errors.Is(err, fs.ErrPermission) {
 			return nil, dataSourceError(dataSource, err)
 		}
@@ -121,6 +133,11 @@ func openStore(dataSource string, log mlog.LoggerIFace) (store.Store, error) {
 	return st, nil
 }
 
+func lockedStoreError(dataSource string, err error) error {
+	return fmt.Errorf("data store at %s is in use: %w. Another process, most likely another rtcd instance using the same store.data_source, has it open. Stop that process, or give each rtcd instance its own data_source. The store has not been modified",
+		dataSource, err)
+}
+
 func corruptStoreError(dataSource string, err error) error {
 	return fmt.Errorf("data store at %s is corrupt or incomplete: %w. Its files may have been partially deleted, for example by temporary directory cleanup. To recover, stop rtcd, move the directory aside (mv %s %s.bak) and start rtcd again to create an empty store. Clients then need to register again: this is automatic if api.security.allow_self_registration is enabled, otherwise register them through the admin API",
 		dataSource, err, dataSource, dataSource)
@@ -132,7 +149,11 @@ func dataSourceError(dataSource string, err error) error {
 }
 
 // isTempPath reports whether path is inside the system temporary directory.
+// Relative paths are resolved against the working directory.
 func isTempPath(path string) bool {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	path = filepath.Clean(path)
 	for _, tmp := range []string{"/tmp", filepath.Clean(os.TempDir())} {
 		if path == tmp || strings.HasPrefix(path, tmp+string(filepath.Separator)) {

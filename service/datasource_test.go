@@ -55,10 +55,37 @@ func TestPrepareDataSource(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "secretA", val)
 
-		// The legacy store is left in place.
-		hasStore, err := dirHasStore(legacy)
+		// The legacy store is renamed so that it is not imported again.
+		_, err = os.Stat(legacy)
+		require.ErrorIs(t, err, os.ErrNotExist)
+		matches, err := filepath.Glob(legacy + ".migrated-*")
+		require.NoError(t, err)
+		require.Len(t, matches, 1)
+		hasStore, err := dirHasStore(matches[0])
 		require.NoError(t, err)
 		require.True(t, hasStore)
+	})
+
+	t.Run("corrupt migrated store can be recovered by moving it aside", func(t *testing.T) {
+		legacy := makeStore(t, filepath.Join(t.TempDir(), "legacy"), "clientA", "secretA")
+		require.NoError(t, os.Truncate(filepath.Join(legacy, "config.json"), 0))
+		dir := filepath.Join(t.TempDir(), "rtcd")
+
+		require.NoError(t, doPrepareDataSource(dir, dir, legacy, log))
+		_, err := openStore(dir, log)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "is corrupt or incomplete")
+
+		// Follow the recovery instructions.
+		require.NoError(t, os.Rename(dir, dir+".bak"))
+
+		require.NoError(t, doPrepareDataSource(dir, dir, legacy, log))
+		st, err := openStore(dir, log)
+		require.NoError(t, err)
+		defer st.Close()
+		n, err := st.Check()
+		require.NoError(t, err)
+		require.Zero(t, n)
 	})
 
 	t.Run("default data source with existing store is not overwritten", func(t *testing.T) {
@@ -172,6 +199,11 @@ func TestIsTempPath(t *testing.T) {
 	require.False(t, isTempPath("/tmpfoo/rtcd_db"))
 	require.False(t, isTempPath("/var/lib/rtcd"))
 	require.False(t, isTempPath("/opt/rtcd/data/db"))
+
+	t.Run("relative path inside temp directory", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		require.True(t, isTempPath("db"))
+	})
 }
 
 func makeStore(t *testing.T, dir string, key, value string) string {
@@ -265,6 +297,25 @@ func TestOpenStore(t *testing.T) {
 			require.Contains(t, err.Error(), "allow_self_registration")
 		})
 	}
+
+	t.Run("store in use by another process reports lock, not corruption", func(t *testing.T) {
+		dir := makeStore(t, filepath.Join(t.TempDir(), "db"), "clientA", "secretA")
+		st, err := openStore(dir, log)
+		require.NoError(t, err)
+		defer st.Close()
+
+		_, err = openStore(dir, log)
+		require.Error(t, err)
+		require.ErrorIs(t, err, store.ErrLocked)
+		require.Contains(t, err.Error(), "is in use")
+		require.NotContains(t, err.Error(), "corrupt")
+		require.NotContains(t, err.Error(), "mv ")
+
+		// The store is untouched.
+		val, err := st.Get("clientA")
+		require.NoError(t, err)
+		require.Equal(t, "secretA", val)
+	})
 
 	t.Run("unreadable existing store reports permissions, not corruption", func(t *testing.T) {
 		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
