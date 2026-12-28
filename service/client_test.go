@@ -138,7 +138,7 @@ func TestClientRegister(t *testing.T) {
 
 		err = c.Register("", "")
 		require.Error(t, err)
-		require.Equal(t, "request failed: authentication failed: unauthorized", err.Error())
+		require.Equal(t, "request failed: registration failed: authentication failed: unauthorized: "+selfRegistrationDisabledMsg, err.Error())
 	})
 
 	t.Run("self registering", func(t *testing.T) {
@@ -153,7 +153,7 @@ func TestClientRegister(t *testing.T) {
 		require.NoError(t, err)
 		err = c.Register("clientB", authKey)
 		require.Error(t, err)
-		require.Equal(t, "request failed: authentication failed: unauthorized", err.Error())
+		require.Equal(t, "request failed: registration failed: authentication failed: unauthorized: "+selfRegistrationDisabledMsg, err.Error())
 
 		th.srvc.cfg.API.Security.AllowSelfRegistration = true
 		err = c.Register("clientB", authKey)

@@ -10,10 +10,17 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/mattermost/rtcd/service/store"
+
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 )
 
 const bearerPrefix = "Bearer "
+
+// selfRegistrationDisabledMsg is returned to clients whose registration is
+// refused because self-registration is disabled, so that the reason shows up
+// in the Mattermost logs.
+const selfRegistrationDisabledMsg = "self-registration is disabled on this rtcd instance (api.security.allow_self_registration is false), so new clients, or clients lost from the data store, must be registered by an administrator through the admin API"
 
 func (s *Service) authHandler(w http.ResponseWriter, r *http.Request) (clientID string, code int, err error) {
 	defer func() {
@@ -52,7 +59,11 @@ func (s *Service) basicAuthHandler(_ http.ResponseWriter, r *http.Request) (stri
 	}
 
 	if err := s.auth.Authenticate(clientID, authKey); err != nil {
-		s.log.Error("service: authentication failed", mlog.Err(err), mlog.String("clientID", clientID))
+		if errors.Is(err, store.ErrNotFound) {
+			s.logUnregisteredClient(clientID)
+		} else {
+			s.log.Error("service: authentication failed", mlog.Err(err), mlog.String("clientID", clientID))
+		}
 		return "", http.StatusUnauthorized, errors.New("authentication failed")
 	}
 
@@ -77,6 +88,18 @@ func (s *Service) bearerAuthHandler(_ http.ResponseWriter, r *http.Request) (str
 	return session.ClientID, http.StatusOK, nil
 }
 
+// logUnregisteredClient logs an authentication attempt from a client that is
+// not in the data store, with the likely cause and what to do about it.
+func (s *Service) logUnregisteredClient(clientID string) {
+	if s.cfg.API.Security.AllowSelfRegistration {
+		s.log.Warn("service: authentication failed: client is not registered. It should register again automatically. If it was registered before, the data store was reset or lost",
+			mlog.String("clientID", clientID))
+		return
+	}
+	s.log.Error("service: authentication failed: client is not registered and self-registration is disabled, so it cannot register again by itself. If it was registered before, the data store was reset or lost: register the client again through the admin API, or enable api.security.allow_self_registration",
+		mlog.String("clientID", clientID))
+}
+
 func parseBearerAuth(auth string) (token string, ok bool) {
 	if len(auth) < len(bearerPrefix) || !strings.EqualFold(auth[:len(bearerPrefix)], bearerPrefix) {
 		return
@@ -99,7 +122,7 @@ func (s *Service) registerClient(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.API.Security.AllowSelfRegistration {
 		_, code, err := s.authHandler(w, r)
 		if err != nil {
-			data.err = err.Error()
+			data.err = fmt.Sprintf("registration failed: %s: %s", err.Error(), selfRegistrationDisabledMsg)
 			data.code = code
 			return
 		}
