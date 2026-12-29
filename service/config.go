@@ -84,7 +84,7 @@ func (c *Config) SetDefaults() {
 	c.RTC.UDPSocketsCount = rtc.GetDefaultUDPListeningSocketsCount()
 	c.RTC.NACKBufferSize = 256
 	c.RTC.NACKDisableCopy = true
-	c.Store.DataSource = "/tmp/rtcd_db"
+	c.Store.DataSource = DefaultStoreDataSource
 	c.Logger.EnableConsole = true
 	c.Logger.ConsoleJSON = false
 	c.Logger.ConsoleLevel = "INFO"

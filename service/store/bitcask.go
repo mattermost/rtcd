@@ -20,7 +20,9 @@ func newBitcaskStore(path string) (*bitcaskStore, error) {
 	db, err := bitcask.Open(path,
 		bitcask.WithDirFileModeBeforeUmask(0700),
 		bitcask.WithFileFileModeBeforeUmask(0600))
-	if err != nil {
+	if errors.Is(err, bitcask.ErrDatabaseLocked) {
+		return nil, ErrLocked
+	} else if err != nil {
 		return nil, err
 	}
 
@@ -108,6 +110,27 @@ func (s *bitcaskStore) Delete(key string) error {
 	}
 
 	return nil
+}
+
+func (s *bitcaskStore) Check() (int, error) {
+	s.mut.RLock()
+	defer s.mut.RUnlock()
+
+	var keys [][]byte
+	if err := s.db.Fold(func(key []byte) error {
+		keys = append(keys, key)
+		return nil
+	}); err != nil {
+		return 0, fmt.Errorf("failed to list keys: %w", err)
+	}
+
+	for _, key := range keys {
+		if _, err := s.db.Get(key); err != nil {
+			return 0, fmt.Errorf("failed to read entry %q: %w", key, err)
+		}
+	}
+
+	return len(keys), nil
 }
 
 func (s *bitcaskStore) Close() error {

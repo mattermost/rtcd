@@ -117,7 +117,11 @@ turn.credentials_expiration_minutes = 1440
 
 [store]
 # A path to a directory the service will use to store persistent data such as registered client IDs and hashed credentials.
-data_source = "/tmp/rtcd_db"
+# It must be on persistent storage and writable by the user running the service. Do not use a temporary
+# directory such as /tmp: if its contents are deleted, all clients fail to authenticate.
+# Defaults to /var/lib/rtcd. If that directory holds no store and one exists at the legacy default
+# location (/tmp/rtcd_db), it is migrated automatically on startup.
+data_source = "/var/lib/rtcd"
 
 [logger]
 # A boolean controlling whether to log to the console.

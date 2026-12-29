@@ -11,6 +11,8 @@ var (
 	ErrNotFound = errors.New("error: not found")
 	ErrEmptyKey = errors.New("error: empty key")
 	ErrConflict = errors.New("error: conflict")
+	// ErrLocked is returned by New when another process has the store open.
+	ErrLocked = errors.New("error: store is locked by another process")
 )
 
 type Store interface {
@@ -18,6 +20,10 @@ type Store interface {
 	Set(key, value string) error
 	Get(key string) (string, error)
 	Delete(key string) error
+	// Check reads every entry in the store and returns how many there are.
+	// It returns an error if any entry cannot be read, which means the
+	// store is corrupt or incomplete.
+	Check() (int, error)
 	Close() error
 }
 

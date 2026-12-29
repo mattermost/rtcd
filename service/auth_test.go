@@ -54,6 +54,49 @@ func TestRegisterClient(t *testing.T) {
 	})
 }
 
+func TestRegisterClientSelfRegistrationDisabled(t *testing.T) {
+	th := SetupTestHelper(t, nil)
+	defer th.Teardown()
+	require.False(t, th.srvc.cfg.API.Security.AllowSelfRegistration)
+
+	authKey := "Ey4-H_BJA00_TVByPi8DozE12ekN3S7L"
+
+	t.Run("no credentials", func(t *testing.T) {
+		buf := bytes.NewBuffer([]byte(`{"clientID": "clientA", "authKey": "` + authKey + `"}`))
+		req, err := http.NewRequest("POST", th.apiURL+"/register", buf)
+		require.NoError(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		var response map[string]string
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&response))
+		require.Contains(t, response["error"], "registration failed")
+		require.Contains(t, response["error"], "self-registration is disabled")
+		require.Contains(t, response["error"], "admin API")
+	})
+
+	// This is what the Calls plugin does when it cannot connect: it tries to
+	// register with its own credentials, which fails if they were lost.
+	t.Run("unregistered client registering itself", func(t *testing.T) {
+		c, err := NewClient(ClientConfig{URL: th.apiURL, ClientID: "clientA", AuthKey: authKey})
+		require.NoError(t, err)
+		defer c.Close()
+
+		err = c.Register("clientA", authKey)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "self-registration is disabled")
+		require.Contains(t, err.Error(), "allow_self_registration")
+	})
+
+	t.Run("admin can still register", func(t *testing.T) {
+		c, err := NewClient(ClientConfig{URL: th.apiURL, AuthKey: th.srvc.cfg.API.Security.AdminSecretKey})
+		require.NoError(t, err)
+		defer c.Close()
+		require.NoError(t, c.Register("clientA", authKey))
+	})
+}
+
 func TestUnregisterClient(t *testing.T) {
 	t.Run("invalid method", func(t *testing.T) {
 		th := SetupTestHelper(t, nil)
