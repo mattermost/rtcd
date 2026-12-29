@@ -71,11 +71,10 @@ type session struct {
 	remoteScreenTracks     map[string]*webrtc.TrackRemote
 	screenRateMonitors     map[string]*RateMonitor
 	// Video
-	videoStreamID      string
-	videoTrackMimeType string
-	outVideoTracks     map[string][]*webrtc.TrackLocalStaticRTP
-	remoteVideoTracks  map[string]*webrtc.TrackRemote
-	videoRateMonitors  map[string]*RateMonitor
+	videoStreamID     string
+	outVideoTracks    map[string][]*webrtc.TrackLocalStaticRTP
+	remoteVideoTracks map[string]*webrtc.TrackRemote
+	videoRateMonitors map[string]*RateMonitor
 
 	// Receiver
 	bwEstimator       cc.BandwidthEstimator
@@ -681,9 +680,6 @@ func (s *session) clearVideoTrack(trackIdx string, remoteTrack *webrtc.TrackRemo
 	delete(s.outVideoTracks, trackIdx)
 	delete(s.remoteVideoTracks, trackIdx)
 	delete(s.videoRateMonitors, trackIdx)
-	if len(s.remoteVideoTracks) == 0 {
-		s.videoTrackMimeType = ""
-	}
 }
 
 // clearVideoTracks removes all stored camera track state.
@@ -694,5 +690,27 @@ func (s *session) clearVideoTracks() {
 	clear(s.outVideoTracks)
 	clear(s.remoteVideoTracks)
 	clear(s.videoRateMonitors)
-	s.videoTrackMimeType = ""
+}
+
+// videoTrackIndexFor returns the index of the camera track to forward to a receiver:
+// AV1 if the receiver supports it and the session is publishing an AV1 camera track,
+// VP8 otherwise. The caller must hold s.mut.
+func (s *session) videoTrackIndexFor(receiverAV1 bool) string {
+	if receiverAV1 {
+		if av1Idx := getTrackIndex(webrtc.MimeTypeAV1, SimulcastLevelDefault); len(s.outVideoTracks[av1Idx]) > 0 {
+			return av1Idx
+		}
+	}
+	return getTrackIndex(webrtc.MimeTypeVP8, SimulcastLevelDefault)
+}
+
+// hasOtherVideoTrackCodec reports whether the session has a camera track installed
+// in a codec other than mimeType. The caller must hold s.mut.
+func (s *session) hasOtherVideoTrackCodec(mimeType string) bool {
+	for mt := range rtpVideoCodecs {
+		if mt != mimeType && len(s.outVideoTracks[getTrackIndex(mt, SimulcastLevelDefault)]) > 0 {
+			return true
+		}
+	}
+	return false
 }
